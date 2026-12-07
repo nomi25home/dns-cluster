@@ -85,7 +85,7 @@ Primary authoritative zone for internal hostnames. Replicated to all nodes.
 | a1mini.lan                    | 192.168.74.189  |
 | bambuddy.lan                  | 192.168.74.14    |
 | dozzle.lan                    | 192.168.74.14    |
-| n8n.lan                       | 192.168.74.45   |
+| n8n.lan                       | 192.168.74.18   |
 
 ### `74.168.192.in-addr.arpa` — Reverse DNS (PTR records)
 
@@ -107,43 +107,58 @@ Current overrides:
 
 ### `home.mihirfamily.com` — Internal reverse-proxy services
 
-Primary authoritative zone for all services behind the Caddy reverse proxy (LXC 100, `192.168.74.45`). A wildcard record covers every subdomain; explicit records are redundant but can be added for clarity.
+Primary authoritative zone for all services behind the Caddy reverse proxy. Caddy itself runs as `caddy-ha` on
+all 4 DNS-cluster nodes (`--network host`, VRRP), fronted by the `192.168.74.90` VIP — not a single LXC at `.45`
+(decommissioned; see git history). A wildcard record covers every subdomain; explicit records are redundant but
+can be added for clarity.
 
 Zone: **Primary on DNS-A**, replicated to B/C/D via catalog zone.
 
 | Record | Type | IP | Notes |
 |--------|------|----|-------|
-| `@` | A | 192.168.74.45 | apex |
-| `*` | A | 192.168.74.45 | wildcard — covers all subdomains |
-| `n8n` | A | 192.168.74.45 | explicit (redundant with wildcard) |
+| `@` | A | 192.168.74.90 | apex — the Caddy VIP |
+| `*` | A | 192.168.74.90 | wildcard — covers all subdomains |
 
-**Services behind the wildcard** (all → `192.168.74.45`, Caddy routes by `Host:` header):
+**Services behind the wildcard** (Caddy, at the `.90` VIP, routes by `Host:` header to each backend below —
+verified against the live Caddyfile):
 
 | Subdomain | Backend | Notes |
 |-----------|---------|-------|
+| `auth` | 192.168.74.18:9000 | Authentik |
 | `proxmox` | 192.168.74.13:8006 | self-signed TLS |
-| `netbox` | 192.168.74.23:80 | strips `X-Forwarded-Host` (Django quirk) |
+| `netbox` | 192.168.74.18:8000 | strips `X-Forwarded-Host` (Django quirk) |
 | `dns1` | 192.168.74.28:5380 | Technitium VIP-A |
 | `dns2` | 192.168.74.33:5380 | Technitium VIP-B |
 | `pdm` | 192.168.74.10:8443 | Proxmox DC Manager, self-signed TLS |
 | `printer` | 192.168.74.12:80 | HTTP only (old TLS cipher incompatible with Go) |
-| `guac` | 192.168.74.22:8080 | Guacamole |
+| `guac` | 192.168.74.18:8090 | Guacamole |
 | `unraid` | 192.168.74.14:2433 | self-signed TLS; `Location` header rewritten |
 | `pbs` | 192.168.74.14:8007 | Proxmox Backup Server, self-signed TLS |
-| `homepage` | 192.168.74.40:3000 | gethomepage.dev |
-| `dockge` | 192.168.74.45:5001 | container manager |
+| `homepage` | 192.168.74.18:3010 | gethomepage.dev |
+| `n8n` | 192.168.74.18:5678 | n8n workflow automation |
 | `ha` | 192.168.74.11:8123 | Home Assistant |
-| `uptime` | 192.168.74.45:3001 | Uptime Kuma |
+| `familyhub` | 192.168.74.18:3003 | photo frame, frame's own IP bypasses Authentik |
+| `uptime` | 192.168.74.29:3001 | Uptime Kuma |
 | `frigate` | 192.168.74.14:8971 | Frigate NVR (authenticated port), self-signed TLS |
 | `nvr` | 192.168.74.15:8088 | NVR frontend for Frigate (ALP4); Caddy `basic_auth` |
-| `n8n` | 192.168.74.45:5678 | n8n workflow automation |
 | `dozzle` | 192.168.74.14:8082 | Docker log viewer (Unraid) |
-| `bambuddy` | 192.168.74.14:6060 | Bambu Lab printer monitor (Unraid) |
+| `bambuddy` | 192.168.74.14:6060 | Bambu Lab printer monitor (Unraid), host network |
+| `ipam` | 192.168.74.18:8095 | self-signed TLS, `X-Proxy-Secret` header |
+| `todo` | 192.168.74.18:8098 | self-signed TLS, `X-Proxy-Secret` header |
+| `sprinkler` | 192.168.74.18:8097 | self-signed TLS, `X-Proxy-Secret` header |
+| `myra` | 192.168.74.18:8100 | |
+| `immich` | 192.168.74.14:8080 | own login + Authentik OIDC, no forward-auth |
+| `pxe` | 192.168.74.49:26000 | |
+| `kapaat` / `bins` | 192.168.74.18:8099 | same backend, two hostnames (own login vs Authentik) |
+| `freellmapi` | 192.168.74.18:3002 | |
+| `dockhand` | 192.168.74.18:3000 | |
 | `a1mini` | **192.168.74.189** (direct, no Caddy) | Bambu Lab A1 Mini — explicit A record overrides wildcard |
 
 TLS is handled by Caddy via Cloudflare DNS-01 (`*.home.mihirfamily.com` wildcard cert). All backends are HTTP except those marked self-signed TLS, which use `tls_insecure_skip_verify`.
 
-To add a new service: add a Caddy route in `/opt/stacks/caddy/Caddyfile` on LXC 100. No new DNS record needed — the wildcard covers it.
+To add a new service: add a Caddy route to `/opt/caddy-ha/Caddyfile` on **all 4 DNS-cluster nodes** (not a single
+host) and reload each (`docker exec caddy-ha caddy reload --config /etc/caddy/Caddyfile`). No new DNS record
+needed — the wildcard covers it.
 
 ### `dnscluster.home.arpa` — Cluster internal zone
 
@@ -173,7 +188,7 @@ EOF
 
 ### Add a record to `home.mihirfamily.com`
 
-Usually not needed — the wildcard `* → 192.168.74.45` covers everything. Only add an explicit record if a service needs a different IP.
+Usually not needed — the wildcard `* → 192.168.74.90` (the Caddy VIP) covers everything. Only add an explicit record if a service needs a different IP.
 
 ```bash
 ssh DNS-A bash -s <<'EOF'
@@ -183,7 +198,7 @@ curl -s -G "http://127.0.0.1:5380/api/zones/records/add" \
   --data-urlencode "domain=NEWNAME.home.mihirfamily.com" \
   --data-urlencode "zone=home.mihirfamily.com" \
   --data-urlencode "type=A" \
-  --data-urlencode "ipAddress=192.168.74.45" \
+  --data-urlencode "ipAddress=192.168.74.90" \
   --data-urlencode "ttl=300"
 EOF
 ```
@@ -293,8 +308,6 @@ All nodes carry the `DNS Server` device role.
 | Record | Type | IP |
 |---|---|---|
 | home-assistant | `virtualization.vm` | 192.168.74.11/24 |
-| dockge | `virtualization.vm` | 192.168.74.45/24 |
-| homepage | `virtualization.vm` | 192.168.74.40/24 |
 | netbox | `virtualization.vm` | 192.168.74.186/24 |
 | proxmox-datacenter-manager | `virtualization.vm` | 192.168.74.10/24 |
 | nginxproxymanager | `virtualization.vm` | 192.168.74.99/24 |
